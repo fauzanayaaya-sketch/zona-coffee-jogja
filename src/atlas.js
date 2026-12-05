@@ -1,6 +1,7 @@
 import L from "leaflet";
 
-const atlasIndex = fetch("/atlas/index.json").then((response) =>
+const atlasBase = `${import.meta.env.BASE_URL}atlas/`;
+const atlasIndex = fetch(`${atlasBase}index.json`).then((response) =>
   response.json(),
 );
 const tiles = new Map();
@@ -38,7 +39,7 @@ async function readTile(z, x, y) {
   const key = [z, x, y].join("/");
   if (!tiles.has(key)) {
     if (tiles.size >= 80) tiles.delete(tiles.keys().next().value);
-    const task = fetch("/atlas/" + z + "/" + x + "-" + y + ".json.gz")
+    const task = fetch(`${atlasBase}${z}/${x}-${y}.json.gz`)
       .then(async (r) => {
         if (!r.ok) throw new Error("Tile " + r.status);
         const bytes = await r.arrayBuffer();
