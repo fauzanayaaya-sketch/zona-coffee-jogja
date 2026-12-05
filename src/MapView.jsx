@@ -10,19 +10,62 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  LocateFixed,
+  Loader2,
 } from "lucide-react";
 import { attachAtlas } from "./atlas";
 import { places, categoryOf } from "./model";
+
 const bounds = L.latLngBounds(places.map((p) => p.point));
-function fit(map, locations) {
-  if (!locations.length) return;
-  map.fitBounds(L.latLngBounds(locations.map((p) => p.point)), {
+const iconCache = new Map();
+
+function pinIcon(color) {
+  let icon = iconCache.get(color);
+  if (!icon) {
+    icon = L.divIcon({
+      className: "place-pin",
+      iconSize: [27, 31],
+      iconAnchor: [13, 29],
+      html: '<span style="--pin:' + color + '"><i></i></span>',
+    });
+    iconCache.set(color, icon);
+  }
+  return icon;
+}
+
+const userPinIcon = L.divIcon({
+  className: "user-pin",
+  iconSize: [24, 24],
+  iconAnchor: [12, 12],
+  html: "<span><i></i></span>",
+});
+
+function fit(map, locations, userPoint = null) {
+  const points = locations.map((p) => p.point);
+  if (userPoint) points.push(userPoint);
+  if (!points.length) return;
+  if (points.length === 1) {
+    map.setView(points[0], 15, { animate: false });
+    return;
+  }
+  map.fitBounds(L.latLngBounds(points), {
     padding: [38, 50],
-    maxZoom: locations.length === 1 ? 16 : 15,
+    maxZoom: locations.length <= 1 ? 16 : 15,
     animate: false,
   });
 }
-export default function MapView({ results, selected, onSelect, children }) {
+
+export default function MapView({
+  results,
+  selected,
+  onSelect,
+  userLocation,
+  radiusKm,
+  locLoading,
+  onLocate,
+  recenterTick,
+  children,
+}) {
   const container = useRef(null),
     state = useRef(null),
     selection = useRef(onSelect);
@@ -31,6 +74,7 @@ export default function MapView({ results, selected, onSelect, children }) {
     [legend, setLegend] = useState(false);
   const [mapWarning, setMapWarning] = useState("");
   selection.current = onSelect;
+
   useEffect(() => {
     const map = L.map(container.current, {
       zoomControl: false,
@@ -59,9 +103,14 @@ export default function MapView({ results, selected, onSelect, children }) {
         "Sebagian peta dasar gagal dimuat. Coba tampilan Jalan daring.",
       ),
     );
+    const userPane = map.createPane("userLocation");
+    userPane.style.zIndex = 620;
+    const userLayer = L.layerGroup().addTo(map);
+
     const group = L.markerClusterGroup({
       showCoverageOnHover: false,
       animate: false,
+      chunkedLoading: true,
       removeOutsideVisibleBounds: true,
       maxClusterRadius: (z) => (z < 14 ? 32 : 26),
       spiderfyDistanceMultiplier: 1.5,
@@ -77,10 +126,10 @@ export default function MapView({ results, selected, onSelect, children }) {
       },
     });
     group.on("clusterclick", (e) => {
-      const children = e.layer.getAllChildMarkers();
-      const first = children[0].options.place;
+      const childMarkers = e.layer.getAllChildMarkers();
+      const first = childMarkers[0].options.place;
       if (
-        children.every(
+        childMarkers.every(
           (m) =>
             m.options.place.point[0] === first.point[0] &&
             m.options.place.point[1] === first.point[1],
@@ -97,7 +146,16 @@ export default function MapView({ results, selected, onSelect, children }) {
       map.invalidateSize({ pan: false });
     });
     resize.observe(container.current);
-    state.current = { map, group, atlas, detailed, markers: new Map() };
+    state.current = {
+      map,
+      group,
+      userLayer,
+      atlas,
+      detailed,
+      markers: new Map(),
+      resultSig: null,
+      radiusCircle: null,
+    };
     return () => {
       resize.disconnect();
       atlas.remove();
@@ -106,21 +164,32 @@ export default function MapView({ results, selected, onSelect, children }) {
       state.current = null;
     };
   }, []);
+
   useEffect(() => {
-    const { map, group, markers } = state.current;
+    const s = state.current;
+    if (!s) return;
+    const { map, group, markers } = s;
+    const sig = results
+      .map((p) => p.id)
+      .sort()
+      .join(",");
+
+    if (sig === s.resultSig) {
+      for (const p of results) {
+        const m = markers.get(p.id);
+        if (m) m.options.place = p;
+      }
+      return;
+    }
+
+    s.resultSig = sig;
     group.clearLayers();
     markers.clear();
     const pins = results.map((p) => {
       const c = categoryOf(p);
-      const icon = L.divIcon({
-        className: "place-pin",
-        iconSize: [27, 31],
-        iconAnchor: [13, 29],
-        html: '<span style="--pin:' + c.color + '"><i></i></span>',
-      });
       const marker = L.marker(p.point, {
         place: p,
-        icon,
+        icon: pinIcon(c.color),
         title: p.name,
         alt: p.name,
         keyboard: true,
@@ -129,13 +198,84 @@ export default function MapView({ results, selected, onSelect, children }) {
       const title = document.createElement("span");
       title.textContent = p.name;
       marker.bindTooltip(title, { direction: "top", offset: [0, -22] });
-      marker.on("click", () => selection.current(p));
+      marker.on("click", () => selection.current(marker.options.place));
       markers.set(p.id, marker);
       return marker;
     });
     group.addLayers(pins);
-    fit(map, results);
-  }, [results]);
+
+    const userPt = userLocation?.isNear
+      ? [userLocation.lat, userLocation.lng]
+      : null;
+    if (results.length) {
+      fit(map, results, radiusKm ? userPt : null);
+    } else if (userPt) {
+      map.setView(userPt, 14, { animate: false });
+    }
+  }, [results, userLocation, radiusKm]);
+
+  useEffect(() => {
+    const s = state.current;
+    if (!s) return;
+    const { userLayer } = s;
+    userLayer.clearLayers();
+    s.radiusCircle = null;
+
+    if (!userLocation?.isNear) return;
+    const pos = [userLocation.lat, userLocation.lng];
+
+    if (radiusKm) {
+      s.radiusCircle = L.circle(pos, {
+        radius: radiusKm * 1000,
+        color: "#244e3d",
+        weight: 1.5,
+        dashArray: "6 6",
+        fillColor: "#336d57",
+        fillOpacity: 0.07,
+        interactive: false,
+      }).addTo(userLayer);
+    }
+
+    if (userLocation.accuracy && userLocation.accuracy <= 1500) {
+      L.circle(pos, {
+        radius: Math.max(userLocation.accuracy, 25),
+        color: "#2563eb",
+        weight: 0,
+        fillColor: "#2563eb",
+        fillOpacity: 0.13,
+        interactive: false,
+      }).addTo(userLayer);
+    }
+
+    const userMarker = L.marker(pos, {
+      icon: userPinIcon,
+      pane: "userLocation",
+      interactive: true,
+      keyboard: false,
+      title: "Lokasi kamu sekarang",
+      alt: "Lokasi kamu sekarang",
+    }).addTo(userLayer);
+    userMarker.bindTooltip("Lokasi kamu sekarang", {
+      direction: "top",
+      offset: [0, -12],
+    });
+  }, [userLocation, radiusKm]);
+
+  useEffect(() => {
+    const s = state.current;
+    if (!s || !recenterTick || !userLocation?.isNear) return;
+    const pos = [userLocation.lat, userLocation.lng];
+    if (s.radiusCircle) {
+      s.map.fitBounds(s.radiusCircle.getBounds(), {
+        padding: [28, 28],
+        maxZoom: 15,
+        animate: false,
+      });
+    } else {
+      s.map.setView(pos, Math.max(s.map.getZoom(), 15), { animate: false });
+    }
+  }, [recenterTick, userLocation, radiusKm]);
+
   useEffect(() => {
     if (!selected) return;
     const { map, group, markers } = state.current;
@@ -162,6 +302,7 @@ export default function MapView({ results, selected, onSelect, children }) {
       m.getElement()?.classList.remove("chosen");
     };
   }, [selected, results]);
+
   useEffect(() => {
     const { map, atlas, detailed } = state.current;
     if (base === "atlas") {
@@ -174,6 +315,7 @@ export default function MapView({ results, selected, onSelect, children }) {
     atlas.showLabels(base === "atlas");
     setMapWarning("");
   }, [base]);
+
   return (
     <section className="map-wrap" aria-label="Peta tempat ngopi Jogja">
       <div
@@ -182,8 +324,14 @@ export default function MapView({ results, selected, onSelect, children }) {
         aria-label="Peta interaktif Yogyakarta"
       />
       <div className="map-caption">
-        <span className="map-live" />
-        <span>Yogyakarta dan sekitarnya</span>
+        <span
+          className={"map-live " + (userLocation?.isNear ? "is-gps" : "")}
+        />
+        <span>
+          {userLocation?.isNear
+            ? `Di sekitar lokasimu${radiusKm ? ` · ${radiusKm} km` : ""}`
+            : "Yogyakarta dan sekitarnya"}
+        </span>
       </div>
       <div className="map-controls">
         <button
@@ -229,11 +377,40 @@ export default function MapView({ results, selected, onSelect, children }) {
           </button>
         </div>
         <button
+          className={
+            "map-tool " + (userLocation?.isNear ? "is-located" : "")
+          }
+          aria-label={
+            userLocation?.isNear
+              ? "Fokus ke lokasi terkini"
+              : "Gunakan lokasi terkini"
+          }
+          title={
+            userLocation?.isNear
+              ? "Fokus ke lokasi terkini"
+              : "Gunakan lokasi terkini"
+          }
+          onClick={onLocate}
+          disabled={locLoading}
+        >
+          {locLoading ? (
+            <Loader2 size={19} className="spin" />
+          ) : (
+            <LocateFixed size={19} />
+          )}
+        </button>
+        <button
           className="map-tool"
           aria-label="Tampilkan seluruh hasil di peta"
           title="Lihat seluruh hasil"
           onClick={() =>
-            fit(state.current.map, results.length ? results : places)
+            fit(
+              state.current.map,
+              results.length ? results : places,
+              userLocation?.isNear && radiusKm
+                ? [userLocation.lat, userLocation.lng]
+                : null,
+            )
           }
         >
           <Scan size={19} />
@@ -250,6 +427,12 @@ export default function MapView({ results, selected, onSelect, children }) {
         </button>
         {legend && (
           <div>
+            {userLocation?.isNear && (
+              <p>
+                <i className="demo-user" />
+                Lokasi kamu sekarang
+              </p>
+            )}
             <p>
               <i className="demo-pin" />
               Satu tempat
