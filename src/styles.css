@@ -918,6 +918,9 @@ dialog h2 {
   font-size: 12px;
   color: #687467;
 }
+.colocated {
+  margin: 0 0 12px;
+}
 .detail-actions {
   display: flex;
   gap: 8px;

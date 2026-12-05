@@ -77,9 +77,17 @@ export default function MapView({ results, selected, onSelect, children }) {
       },
     });
     group.on("clusterclick", (e) => {
-      e.layer
-        .getElement()
-        ?.setAttribute("aria-label", e.layer.getChildCount() + " tempat");
+      const children = e.layer.getAllChildMarkers();
+      const first = children[0].options.place;
+      if (
+        children.every(
+          (m) =>
+            m.options.place.point[0] === first.point[0] &&
+            m.options.place.point[1] === first.point[1],
+        )
+      ) {
+        selection.current(first);
+      }
     });
     map.addLayer(group);
     const scale = L.control
@@ -111,6 +119,7 @@ export default function MapView({ results, selected, onSelect, children }) {
         html: '<span style="--pin:' + c.color + '"><i></i></span>',
       });
       const marker = L.marker(p.point, {
+        place: p,
         icon,
         title: p.name,
         alt: p.name,
@@ -132,9 +141,20 @@ export default function MapView({ results, selected, onSelect, children }) {
     const { map, group, markers } = state.current;
     const m = markers.get(selected.id);
     if (!m) return;
-    map.setView(selected.point, Math.max(map.getZoom(), 16), {
-      animate: false,
-    });
+    const shared = results.some(
+      (p) =>
+        p.id !== selected.id &&
+        p.point[0] === selected.point[0] &&
+        p.point[1] === selected.point[1],
+    );
+    map.setView(
+      selected.point,
+      shared ? map.getMaxZoom() : Math.max(map.getZoom(), 16),
+      {
+        animate: false,
+      },
+    );
+    if (shared) group.getVisibleParent(m)?.spiderfy?.();
     group.zoomToShowLayer(m, () => {
       m.getElement()?.classList.add("chosen");
     });

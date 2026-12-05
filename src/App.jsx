@@ -202,7 +202,7 @@ function FilterDialog({ value, onApply, onClose, options }) {
     </Dialog>
   );
 }
-function Detail({ place: p, onClose, saved, onSave }) {
+function Detail({ place: p, onClose, saved, onSave, neighbors, onSelect }) {
   const c = categoryOf(p);
   const route = new URL("https://www.google.com/maps/dir/");
   route.searchParams.set("api", "1");
@@ -252,6 +252,27 @@ function Detail({ place: p, onClose, saved, onSave }) {
           </p>
         )}
       </div>
+      {neighbors.length > 1 && (
+        <label className="field colocated">
+          Tempat di titik ini ({neighbors.length})
+          <span className="select-wrap">
+            <select
+              aria-label="Tempat di titik ini"
+              value={p.id}
+              onChange={(e) =>
+                onSelect(neighbors.find((n) => n.id === e.target.value))
+              }
+            >
+              {neighbors.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={15} />
+          </span>
+        </label>
+      )}
       <div className="detail-actions">
         <a
           className="primary"
@@ -528,6 +549,12 @@ export default function App() {
           {selected && (
             <Detail
               place={selected}
+              neighbors={results.filter(
+                (p) =>
+                  p.point[0] === selected.point[0] &&
+                  p.point[1] === selected.point[1],
+              )}
+              onSelect={openPlace}
               onClose={closePlace}
               saved={saved.has(selected.id)}
               onSave={() => save(selected)}
